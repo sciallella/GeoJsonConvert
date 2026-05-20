@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GeoJSON → CSV / Excel</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, sans-serif;
+    background: #f0f2f5;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+  }
+  .card {
+    background: #fff;
+    border-radius: 12px;
+    box-shadow: 0 2px 16px rgba(0,0,0,.1);
+    padding: 2rem;
+    width: 100%;
+    max-width: 700px;
+  }
+  h1 { font-size: 1.4rem; margin-bottom: 1.5rem; color: #111; }
+  h1 span { color: #888; font-weight: 400; }
+
+  /* Drop zone */
+  #drop-zone {
+    border: 2px dashed #ccc;
+    border-radius: 8px;
+    padding: 3rem 1rem;
+    text-align: center;
+    cursor: pointer;
+    transition: border-color .2s, background .2s;
+    color: #555;
+  }
+  #drop-zone:hover, #drop-zone.over {
+    border-color: #4f7ef8;
+    background: #f0f4ff;
+    color: #4f7ef8;
+  }
+  #drop-zone svg { margin-bottom: .75rem; }
+  #drop-zone p { font-size: .95rem; }
+  #drop-zone small { color: #999; font-size: .8rem; }
+
+  /* Status */
+  #status {
+    margin-top: 1rem;
+    font-size: .875rem;
+    min-height: 1.4em;
+    color: #555;
+  }
+  #status.ok { color: #1a7a4a; font-weight: 600; }
+  #status.err { color: #c0392b; font-weight: 600; }
+
+  /* Stats */
+  #stats {
+    display: none;
+    gap: 1rem;
+    margin-top: 1.25rem;
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .stat {
+    background: #f7f8fa;
+    border-radius: 8px;
+    padding: .75rem 1rem;
+    text-align: center;
+  }
+  .stat-n { font-size: 1.5rem; font-weight: 700; color: #111; }
+  .stat-l { font-size: .75rem; color: #888; margin-top: 2px; }
+
+  /* Buttons */
+  .btns { display: flex; gap: .75rem; margin-top: 1.25rem; flex-wrap: wrap; }
+  button {
+    padding: .6rem 1.2rem;
+    border-radius: 6px;
+    border: none;
+    font-size: .875rem;
+    cursor: pointer;
+    font-weight: 600;
+    transition: opacity .15s;
+  }
+  button:disabled { opacity: .35; cursor: not-allowed; }
+  #btn-csv  { background: #4f7ef8; color: #fff; }
+  #btn-xlsx { background: #1a7a4a; color: #fff; }
+  #btn-reset { background: #eee; color: #333; }
+
+  /* Preview */
+  #preview { display: none; margin-top: 1.5rem; }
+  #preview h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .08em; color: #999; margin-bottom: .5rem; }
+  .tbl-wrap { overflow: auto; max-height: 300px; border: 1px solid #e5e7eb; border-radius: 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th { background: #f7f8fa; padding: 6px 10px; text-align: left; white-space: nowrap; position: sticky; top: 0; border-bottom: 1px solid #e5e7eb; color: #555; }
+  td { padding: 5px 10px; border-bottom: 1px solid #f0f0f0; white-space: nowrap; max-width: 180px; overflow: hidden; text-overflow: ellipsis; color: #222; }
+  td.empty { color: #ccc; }
+  tr:last-child td { border-bottom: none; }
+  #preview-note { font-size: .75rem; color: #aaa; margin-top: .4rem; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>GeoJSON <span>→ CSV / Excel</span></h1>
+
+  <div id="drop-zone">
+    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+      <polyline points="17 8 12 3 7 8"/>
+      <line x1="12" y1="3" x2="12" y2="15"/>
+    </svg>
+    <p>Arrastrá tu archivo acá o <strong>hacé clic para elegir</strong></p>
+    <small>.geojson · .json</small>
+  </div>
+
+  <div id="status"></div>
+
+  <div id="stats">
+    <div class="stat"><div class="stat-n" id="s-feat">—</div><div class="stat-l">Features</div></div>
+    <div class="stat"><div class="stat-n" id="s-cols">—</div><div class="stat-l">Columnas</div></div>
+    <div class="stat"><div class="stat-n" id="s-type" style="font-size:1rem;padding-top:4px">—</div><div class="stat-l">Geometría</div></div>
+  </div>
+
+  <div class="btns">
+    <button id="btn-csv"  disabled>Descargar CSV</button>
+    <button id="btn-xlsx" disabled>Descargar Excel (.xlsx)</button>
+    <button id="btn-reset" style="display:none">Nuevo archivo</button>
+  </div>
+
+  <div id="preview">
+    <h2>Vista previa</h2>
+    <div class="tbl-wrap"><table id="tbl"></table></div>
+    <p id="preview-note"></p>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var rows = [], headers = [];
+
+  // ── DOM refs ──────────────────────────────────────────────
+  var dropZone  = document.getElementById('drop-zone');
+  var statusEl  = document.getElementById('status');
+  var statsEl   = document.getElementById('stats');
+  var previewEl = document.getElementById('preview');
+  var tbl       = document.getElementById('tbl');
+  var btnCsv    = document.getElementById('btn-csv');
+  var btnXlsx   = document.getElementById('btn-xlsx');
+  var btnReset  = document.getElementById('btn-reset');
+
+  // ── File input (hidden, outside drop zone) ────────────────
+  var fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = '.geojson,.json';
+  fileInput.style.display = 'none';
+  document.body.appendChild(fileInput);
+
+  // ── Events ────────────────────────────────────────────────
+  dropZone.addEventListener('click', function () {
+    console.log('[click] abriendo selector');
+    fileInput.value = '';
+    fileInput.click();
+  });
+
+  fileInput.addEventListener('change', function () {
+    console.log('[fileInput] change', fileInput.files);
+    if (fileInput.files && fileInput.files[0]) loadFile(fileInput.files[0]);
+  });
+
+  dropZone.addEventListener('dragover', function (e) {
+    e.preventDefault();
+    dropZone.classList.add('over');
+  });
+  dropZone.addEventListener('dragleave', function () {
+    dropZone.classList.remove('over');
+  });
+  dropZone.addEventListener('drop', function (e) {
+    e.preventDefault();
+    dropZone.classList.remove('over');
+    console.log('[drop]', e.dataTransfer.files);
+    if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+  });
+
+  btnCsv.addEventListener('click', downloadCSV);
+  btnXlsx.addEventListener('click', downloadXLSX);
+  btnReset.addEventListener('click', reset);
+
+  // ── Load & parse ──────────────────────────────────────────
+  function loadFile(file) {
+    console.log('[loadFile]', file.name, file.size + ' bytes');
+    setStatus('Leyendo ' + file.name + '…');
+    var reader = new FileReader();
+    reader.onload = function (e) {
+      console.log('[FileReader] listo, chars:', e.target.result.length);
+      parse(e.target.result);
+    };
+    reader.onerror = function () {
+      setStatus('Error al leer el archivo.', 'err');
+    };
+    reader.readAsText(file, 'UTF-8');
+  }
+
+  function parse(text) {
+    var gj;
+    try { gj = JSON.parse(text); }
+    catch (e) { setStatus('JSON inválido: ' + e.message, 'err'); return; }
+
+    var features = [];
+    if (gj.type === 'FeatureCollection') features = gj.features || [];
+    else if (gj.type === 'Feature') features = [gj];
+    else { setStatus('No es un GeoJSON válido.', 'err'); return; }
+
+    if (!features.length) { setStatus('El archivo no tiene features.', 'err'); return; }
+
+    console.log('[parse] features:', features.length);
+
+    // collect all property keys in order
+    var keySet = {}, keyList = [];
+    features.forEach(function (f) {
+      var flat = flatten(f.properties || {});
+      Object.keys(flat).forEach(function (k) {
+        if (!keySet[k]) { keySet[k] = true; keyList.push(k); }
+      });
+    });
+
+    var geoKeys = ['geom_type', 'longitude', 'latitude', 'coordinates'];
+    headers = geoKeys.concat(keyList.filter(function (k) { return geoKeys.indexOf(k) < 0; }));
+
+    rows = features.map(function (f) {
+      var geo = extractGeo(f.geometry);
+      var props = flatten(f.properties || {});
+      return headers.map(function (h) {
+        if (h in geo) return geo[h];
+        return props[h] !== undefined ? props[h] : '';
+      });
+    });
+
+    // geometry types
+    var types = [], typeSet = {};
+    features.forEach(function (f) {
+      var t = f.geometry ? f.geometry.type : 'null';
+      if (!typeSet[t]) { typeSet[t] = true; types.push(t); }
+    });
+
+    document.getElementById('s-feat').textContent = features.length.toLocaleString();
+    document.getElementById('s-cols').textContent = headers.length;
+    document.getElementById('s-type').textContent = types.join(', ');
+    statsEl.style.display = 'grid';
+
+    renderPreview();
+    btnCsv.disabled = false;
+    btnXlsx.disabled = false;
+    btnReset.style.display = '';
+    setStatus('✓ ' + features.length.toLocaleString() + ' features · ' + headers.length + ' columnas', 'ok');
+  }
+
+  function flatten(obj, prefix) {
+    prefix = prefix || '';
+    var out = {};
+    Object.keys(obj).forEach(function (k) {
+      var v = obj[k];
+      var key = prefix ? prefix + '_' + k : k;
+      if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+        var nested = flatten(v, key);
+        Object.keys(nested).forEach(function (nk) { out[nk] = nested[nk]; });
+      } else if (Array.isArray(v)) {
+        out[key] = JSON.stringify(v);
+      } else {
+        out[key] = v;
+      }
+    });
+    return out;
+  }
+
+  function extractGeo(geom) {
+    if (!geom) return { geom_type: '', longitude: '', latitude: '', coordinates: '' };
+    var t = geom.type, c = geom.coordinates;
+    if (t === 'Point') return { geom_type: 'Point', longitude: c[0], latitude: c[1], coordinates: '' };
+    return { geom_type: t, longitude: '', latitude: '', coordinates: JSON.stringify(c).slice(0, 300) };
+  }
+
+  // ── Preview ───────────────────────────────────────────────
+  function renderPreview() {
+    var slice = rows.slice(0, 100);
+    var html = '<thead><tr>' + headers.map(function (h) {
+      return '<th title="' + esc(h) + '">' + esc(h) + '</th>';
+    }).join('') + '</tr></thead><tbody>';
+    slice.forEach(function (r) {
+      html += '<tr>' + r.map(function (v) {
+        var s = (v === null || v === undefined || v === '') ? '' : String(v);
+        return s ? '<td title="' + esc(s) + '">' + esc(s) + '</td>'
+                 : '<td class="empty">—</td>';
+      }).join('') + '</tr>';
+    });
+    html += '</tbody>';
+    tbl.innerHTML = html;
+    previewEl.style.display = '';
+    document.getElementById('preview-note').textContent =
+      rows.length > 100 ? 'Mostrando 100 de ' + rows.length.toLocaleString() + ' filas. El archivo descargado incluye todas.' : '';
+  }
+
+  function esc(s) {
+    return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  }
+
+  // ── Status ────────────────────────────────────────────────
+  function setStatus(msg, cls) {
+    statusEl.textContent = msg;
+    statusEl.className = cls || '';
+  }
+
+  // ── Reset ─────────────────────────────────────────────────
+  function reset() {
+    rows = []; headers = [];
+    statsEl.style.display = 'none';
+    previewEl.style.display = 'none';
+    btnCsv.disabled = true;
+    btnXlsx.disabled = true;
+    btnReset.style.display = 'none';
+    setStatus('');
+  }
+
+  // ── CSV download ──────────────────────────────────────────
+  function downloadCSV() {
+    console.log('[downloadCSV] filas:', rows.length);
+    function escCsv(v) {
+      var s = (v === null || v === undefined) ? '' : String(v);
+      return (s.indexOf(',') >= 0 || s.indexOf('"') >= 0 || s.indexOf('\n') >= 0)
+        ? '"' + s.replace(/"/g, '""') + '"' : s;
+    }
+    var lines = [headers.map(escCsv).join(',')].concat(
+      rows.map(function (r) { return r.map(escCsv).join(','); })
+    );
+    var blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
+    triggerDownload(blob, 'geojson_export.csv');
+  }
+
+  // ── XLSX download ─────────────────────────────────────────
+  function downloadXLSX() {
+    console.log('[downloadXLSX] filas:', rows.length, 'cols:', headers.length);
+
+    // shared strings
+    var ss = [], ssMap = {};
+    function si(v) {
+      var s = (v === null || v === undefined) ? '' : String(v);
+      if (ssMap[s] === undefined) { ssMap[s] = ss.length; ss.push(s); }
+      return ssMap[s];
+    }
+    headers.forEach(si);
+    rows.forEach(function (r) { r.forEach(function (v) { if (!isNum(v)) si(v); }); });
+
+    function isNum(v) {
+      return v !== '' && v !== null && v !== undefined && !isNaN(Number(v)) && typeof v !== 'boolean';
+    }
+
+    function colLetter(n) {
+      var s = ''; n++;
+      while (n > 0) { n--; s = String.fromCharCode(65 + n % 26) + s; n = Math.floor(n / 26); }
+      return s;
+    }
+
+    function cellXml(col, rowNum, val, isHeader) {
+      var ref = col + rowNum;
+      if (isHeader || !isNum(val)) {
+        return '<c r="' + ref + '" t="s"><v>' + si(val) + '</v></c>';
+      }
+      return '<c r="' + ref + '"><v>' + Number(val) + '</v></c>';
+    }
+
+    var colLetters = headers.map(function (_, i) { return colLetter(i); });
+
+    var sheetData = '<row r="1">' +
+      headers.map(function (h, i) { return cellXml(colLetters[i], 1, h, true); }).join('') +
+      '</row>';
+    rows.forEach(function (r, ri) {
+      sheetData += '<row r="' + (ri + 2) + '">' +
+        r.map(function (v, ci) { return cellXml(colLetters[ci], ri + 2, v, false); }).join('') +
+        '</row>';
+    });
+
+    function xmlEsc(s) {
+      return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');
+    }
+
+    var files = {
+      '[Content_Types].xml':
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+        '<Default Extension="xml" ContentType="application/xml"/>' +
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
+        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
+        '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>' +
+        '</Types>',
+
+      '_rels/.rels':
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
+        '</Relationships>',
+
+      'xl/workbook.xml':
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+        '<sheets><sheet name="GeoJSON" sheetId="1" r:id="rId1"/></sheets>' +
+        '</workbook>',
+
+      'xl/_rels/workbook.xml.rels':
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
+        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>' +
+        '</Relationships>',
+
+      'xl/worksheets/sheet1.xml':
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+        '<sheetData>' + sheetData + '</sheetData>' +
+        '</worksheet>',
+
+      'xl/sharedStrings.xml':
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+        '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="' + ss.length + '" uniqueCount="' + ss.length + '">' +
+        ss.map(function (s) { return '<si><t xml:space="preserve">' + xmlEsc(s) + '</t></si>'; }).join('') +
+        '</sst>'
+    };
+
+    var zip = buildZip(files);
+    triggerDownload(
+      new Blob([zip], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+      'geojson_export.xlsx'
+    );
+  }
+
+  // ── ZIP builder (store, no compression) ──────────────────
+  function buildZip(files) {
+    var enc = new TextEncoder();
+    var localParts = [];
+    var centralParts = [];
+    var offset = 0;
+
+    function u16(n) { return [(n & 0xff), (n >> 8) & 0xff]; }
+    function u32(n) { return [(n >>> 0) & 0xff, (n >>> 8) & 0xff, (n >>> 16) & 0xff, (n >>> 24) & 0xff]; }
+
+    function crc32(buf) {
+      if (!crc32._t) {
+        crc32._t = new Uint32Array(256);
+        for (var i = 0; i < 256; i++) {
+          var c = i;
+          for (var j = 0; j < 8; j++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+          crc32._t[i] = c;
+        }
+      }
+      var crc = 0xFFFFFFFF;
+      for (var k = 0; k < buf.length; k++) crc = crc32._t[(crc ^ buf[k]) & 0xff] ^ (crc >>> 8);
+      return (crc ^ 0xFFFFFFFF) >>> 0;
+    }
+
+    function concat(arrays) {
+      var total = arrays.reduce(function (s, a) { return s + a.length; }, 0);
+      var out = new Uint8Array(total), pos = 0;
+      arrays.forEach(function (a) { out.set(a, pos); pos += a.length; });
+      return out;
+    }
+
+    Object.keys(files).forEach(function (name) {
+      var nameBytes = enc.encode(name);
+      var data      = enc.encode(files[name]);
+      var crc       = crc32(data);
+      var size      = data.length;
+
+      // Local file header
+      var lh = new Uint8Array([
+        0x50,0x4B,0x03,0x04,  // signature
+        0x14,0x00,            // version needed: 20
+        0x00,0x00,            // flags
+        0x00,0x00,            // compression: stored
+        0x00,0x00,            // mod time
+        0x00,0x00             // mod date
+      ].concat(u32(crc), u32(size), u32(size), u16(nameBytes.length), u16(0)));
+
+      localParts.push(lh, nameBytes, data);
+
+      // Central directory entry
+      var cd = new Uint8Array([
+        0x50,0x4B,0x01,0x02,  // signature
+        0x14,0x00,            // version made by
+        0x14,0x00,            // version needed
+        0x00,0x00,            // flags
+        0x00,0x00,            // compression
+        0x00,0x00,            // mod time
+        0x00,0x00             // mod date
+      ].concat(u32(crc), u32(size), u32(size),
+               u16(nameBytes.length), u16(0), u16(0),  // name len, extra len, comment len
+               u16(0), u16(0),                          // disk start, internal attr
+               u32(0),                                  // external attr
+               u32(offset)                              // local header offset
+      ));
+
+      centralParts.push(cd, nameBytes);
+      offset += lh.length + nameBytes.length + size;
+    });
+
+    var cdOffset = offset;
+    var cdBytes  = concat(centralParts);
+    var count    = Object.keys(files).length;
+
+    var eocd = new Uint8Array([
+      0x50,0x4B,0x05,0x06,  // signature
+      0x00,0x00,            // disk number
+      0x00,0x00             // disk with CD
+    ].concat(u16(count), u16(count), u32(cdBytes.length), u32(cdOffset), u16(0)));
+
+    return concat(localParts.concat(centralParts, [eocd]));
+  }
+
+  // ── Trigger download ──────────────────────────────────────
+  function triggerDownload(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+  }
+
+})();
+</script>
+</body>
+</html>
